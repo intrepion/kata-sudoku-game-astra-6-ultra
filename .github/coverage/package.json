@@ -1,0 +1,14 @@
+{
+  "name": "sudoku-authored-coverage",
+  "version": "1.0.0",
+  "devDependencies": {
+    "istanbul-lib-coverage": "3.2.2",
+    "istanbul-lib-instrument": "6.0.3",
+    "typescript": "5.9.3"
+  },
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "coverage": "node run.mjs"
+  }
+}
