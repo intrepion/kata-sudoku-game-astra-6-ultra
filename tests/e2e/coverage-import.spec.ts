@@ -1,4 +1,4 @@
-import {expect, test} from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import type {Page} from '@playwright/test';
 import {INITIAL_PUZZLE, solve} from '../../src/lib/sudoku';
 const field=(p:Page,r:number,c:number)=>p.getByRole('textbox',{name:new RegExp('^Row '+r+', column '+c+'(?:,|$)')});
