@@ -40,6 +40,10 @@ try {
   const hit=exists?measured.fileCoverageFor(absolute):cov.createFileCoverage(ins.lastFileCoverage());
   if(exists&&JSON.stringify(hit.statementMap)!==JSON.stringify(ins.lastFileCoverage().statementMap))throw Error('Unexpected source coordinates: '+file);
   const sum=hit.toSummary();totals.merge(sum);
+  const lines=hit.getLineCoverage();
+  const missing=Object.keys(lines).filter(n=>lines[n]===0).map(Number).sort((a,b)=>a-b);
+  const branches=Object.entries(hit.b).filter(([,hits])=>hits.includes(0)).map(([id])=>hit.branchMap[id].line);
+  console.log('uncovered lines:',missing.join(',')||'none','; branch groups:',[...new Set(branches)].sort((a,b)=>a-b).join(',')||'none');
   console.log(file,exists?'measured':'unloaded',sum.lines.covered+'/'+sum.lines.total,sum.branches.covered+'/'+sum.branches.total);
  }
  console.log('TOTAL',totals.lines.covered+'/'+totals.lines.total,totals.branches.covered+'/'+totals.branches.total);
