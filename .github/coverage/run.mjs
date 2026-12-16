@@ -17,8 +17,8 @@ try {
  if(!specs.length)throw Error('No authored browser cases');
  for(const n of specs){
   const src=fs.readFileSync(path.join('tests/e2e',n),'utf8');
-  const target="import { expect, test } from '@playwright/test';";
-  if(!src.includes(target))throw Error('Unexpected browser test import: '+n);
+  const target=/^import \{ expect, test \} from (["'])@playwright\/test\1;$/m;
+  if(!target.test(src))throw Error('Unexpected browser test import: '+n);
   fs.writeFileSync(path.join(cases,n),src.replace(target,"import { expect, test } from '../../.github/coverage/browser-fixture.mjs';"),{flag:'wx'});
  }
  const r=spawnSync(process.execPath,[path.resolve('node_modules/@playwright/test/cli.js'),'test','--config=.github/coverage/playwright.config.mjs'],{cwd:root,env:{...process.env,SUDOKU_COVERAGE_RAW:raw,SUDOKU_COVERAGE_CASES:cases,SUDOKU_COVERAGE_OUTPUT:path.join(tmp,'output')},stdio:'inherit'});
@@ -46,6 +46,7 @@ try {
   console.log('uncovered lines:',missing.join(',')||'none','; branch groups:',[...new Set(branches)].sort((a,b)=>a-b).join(',')||'none');
   console.log(file,exists?'measured':'unloaded',sum.lines.covered+'/'+sum.lines.total,sum.branches.covered+'/'+sum.branches.total);
  }
+ if(process.env.COVERAGE_OUTPUT)fs.writeFileSync(process.env.COVERAGE_OUTPUT,JSON.stringify(measured.toJSON()));
  console.log('TOTAL',totals.lines.covered+'/'+totals.lines.total,totals.branches.covered+'/'+totals.branches.total);
  if(!measured.files().length)throw Error('Browser did not return coverage');
 } finally {

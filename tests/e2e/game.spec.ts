@@ -265,8 +265,8 @@ test('captures the final desktop and mobile layouts for visual review', async ({
   await page.setViewportSize({ width: 1440, height: 1100 });
   await cell(page, 40).click();
   await page.mouse.move(0, 0);
-  await page.screenshot({ path: 'artifacts/sudoku-desktop.png', fullPage: true });
+  await page.screenshot({ path: test.info().outputPath('sudoku-desktop.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: 'artifacts/sudoku-mobile.png', fullPage: true });
+  await page.screenshot({ path: test.info().outputPath('sudoku-mobile.png'), fullPage: true });
 });

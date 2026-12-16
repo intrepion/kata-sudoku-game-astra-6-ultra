@@ -139,3 +139,193 @@ test('closing the camera releases its media tracks', async ({ page }) => {
   expect(await page.evaluate(() => (window as unknown as { testCameraStream: MediaStream })
     .testCameraStream.getTracks().every((track) => track.readyState === 'ended'))).toBe(true);
 });
+
+test('cancels a pending scan and reports a reader-loading failure on retry', async ({ page }) => {
+  let waiting: () => void;
+  const loading = new Promise<void>(resolve => { waiting = resolve; });
+  let release: () => void;
+  const proceed = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/tesseract(?:\.js|[_-]).*\.js|\/worker\.min\.js/, async route => {
+    waiting();
+    await proceed;
+    await route.abort('failed');
+  });
+  try {
+    await page.getByLabel('Upload a puzzle image').setInputFiles(await printedFixture(page));
+    await page.getByRole('button', { name: 'Read puzzle', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Cancel scan' })).toBeVisible();
+    await loading;
+    await page.getByRole('button', { name: 'Cancel scan' }).click();
+    await expect(page.getByRole('heading', { name: 'Just the nine-by-nine.' })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    release();
+    await page.getByRole('button', { name: 'Read puzzle', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('number reader could not finish');
+    await expect(page.getByRole('heading', { name: 'Just the nine-by-nine.' })).toBeVisible();
+  } finally { release!(); }
+});
+
+test('oversize uploads leave the original game intact and the modal can dismiss via backdrop', async ({ page }) => {
+  const picker = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Drop a puzzle image or click to browse' }).press('Enter');
+  await picker;
+  await page.getByLabel('Upload a puzzle image').evaluate(input => {
+    const file = new File(['sample'], 'large.png', {type:'image/png'});
+    Object.defineProperty(file, 'size', {value: 21 * 1024 * 1024});
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    Object.defineProperty(input, 'files', {configurable:true,value:transfer.files});
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await expect(page.getByRole('alert')).toContainText('larger than 20 MB');
+  await page.locator('.import-backdrop').dispatchEvent('mousedown');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('[data-cell="3"]')).toHaveText('2');
+});
+
+test('manual review distinguishes one missing clue from an impossible board', async ({ page }) => {
+  await page.getByLabel('Upload a puzzle image').setInputFiles({
+    name:'invalid.svg', mimeType:'image/svg+xml', buffer:Buffer.from('<svg/>'),
+  });
+  await page.getByRole('button', { name: /Enter numbers manually/ }).click();
+  const cells = page.locator('.import-review-board input');
+  let filled = 0;
+  for (const [i, value] of INITIAL_PUZZLE.entries()) {
+    if (value && filled++ < 16) await cells.nth(i).fill(String(value));
+  }
+  await page.getByRole('button', { name: 'Use this puzzle', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('at least 1 more number.');
+  for (const [i, value] of INITIAL_PUZZLE.entries()) {
+    if (value) await cells.nth(i).fill(String(value));
+  }
+  await cells.nth(0).press('q');
+  await expect(cells.nth(0)).toHaveValue('');
+  await cells.nth(0).fill('3');
+  await page.getByRole('button', { name: 'Use this puzzle', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('no solution');
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('a scan that exceeds its deadline offers manual entry', async ({ page }) => {
+  await page.clock.install();
+  let unblock: () => void;
+  const stalled = new Promise<void>(resolve => { unblock = resolve; });
+  await page.route(/\/tesseract(?:\.js|[_-]).*\.js/, async route => {
+    await stalled;
+    await route.abort();
+  });
+  try {
+    await page.getByLabel('Upload a puzzle image').setInputFiles(await printedFixture(page));
+    await page.getByRole('button', { name: 'Read puzzle', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Cancel scan' })).toBeVisible();
+    await page.clock.fastForward(121_000);
+    await expect(page.getByRole('alert')).toContainText('reader took too long');
+    await page.getByRole('button', { name: /Enter manually/ }).click();
+    await expect(page.locator('.import-review-board input')).toHaveCount(81);
+  } finally { unblock!(); }
+});
+
+test('camera tabs and file dialogs keep the image source under user control', async ({ page }) => {
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => { throw new Error('Camera temporarily busy'); };
+  });
+  const upload = page.waitForEvent('filechooser');
+  await page.getByRole('button', {name:'Upload a puzzle',exact:true}).click();
+  await upload;
+  await page.getByRole('button', {name:'Scan with your camera'}).click();
+  await expect(page.getByRole('alert')).toContainText('Camera temporarily busy');
+  const cameraPicker = page.waitForEvent('filechooser');
+  await page.getByRole('button', {name:'Choose or take a photo'}).click();
+  await cameraPicker;
+  await page.getByRole('button', {name:'Upload a photo',exact:true}).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByRole('button',{name:'Use your camera',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Camera temporarily busy');
+  await page.getByRole('button',{name:'Upload a photo',exact:true}).click();
+  const photoPicker = page.waitForEvent('filechooser');
+  await page.getByRole('button',{name:'Choose a photo',exact:true}).click();
+  await (await photoPicker).setFiles(await printedFixture(page, Array(81).fill(0)));
+  await expect(page.getByRole('heading', { name: 'Just the nine-by-nine.' })).toBeVisible();
+  const crop=page.locator('.import-crop-box');
+  const original=await crop.getAttribute('style');
+  await crop.dispatchEvent('pointercancel');
+  await crop.dispatchEvent('pointermove',{clientX:400,clientY:400});
+  expect(await crop.getAttribute('style')).toBe(original);
+});
+
+test('an OCR attempt without a canvas context fails explicitly', async ({ page }) => {
+  const error = await page.evaluate(async () => {
+    const path = '/src/lib/ocr.ts';
+    const { suggestGridCrop } = await import(path);
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = () => null;
+    try { suggestGridCrop(new Image()); }
+    catch (reason) { return (reason as Error).message; }
+    finally { HTMLCanvasElement.prototype.getContext = original; }
+  });
+  expect(error).toContain('could not open this image');
+});
+
+test('closing the camera while permission is pending stops a later stream', async ({page}) => {
+  await page.evaluate(() => {
+    let resolveCamera: (stream: MediaStream) => void;
+    navigator.mediaDevices.getUserMedia = () => new Promise(resolve => { resolveCamera = resolve; });
+    Object.assign(window, {
+      finishPendingCamera() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 480;
+        const track = canvas.captureStream().getVideoTracks()[0];
+        const stream = new MediaStream([track]);
+        resolveCamera(stream);
+        return track;
+      },
+    });
+  });
+  await page.getByRole('button',{name:'Scan with your camera'}).click();
+  await expect(page.getByText('Starting your camera…')).toBeVisible();
+  await page.getByRole('button',{name:'Close import'}).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const result=await page.evaluate(async () => {
+    const {finishPendingCamera}=window as unknown as {finishPendingCamera:()=>MediaStreamTrack};
+    const track=finishPendingCamera();
+    await Promise.resolve();
+    return track.readyState;
+  });
+  expect(result).toBe('ended');
+});
+
+test('OCR retry keeps recognized digits and marks the cells that still need review',async ({page}) => {
+  // The neighboring test still runs the real Tesseract worker against actual pixels.
+  await page.route(/\/tesseract(?:\.js|[_-]).*\.js/, route => route.fulfill({
+    contentType:'text/javascript',
+    body:`
+      export const PSM={SINGLE_CHAR:10,SINGLE_WORD:8};
+      export async function createWorker(language, mode, options) {
+        let reads=0, segmentation;
+        options.logger({ status:'loading language traineddata', progress:0.5 });
+        return {
+          async setParameters(p) { segmentation=p.tessedit_pageseg_mode; },
+          async recognize() {
+            reads++;
+            if (reads===1 || reads===3 || reads===4) return {data:{text:'?',confidence:20}};
+            if (reads===2 && segmentation===PSM.SINGLE_WORD) return {data:{text:'2',confidence:55}};
+            return {data:{text:'8',confidence:95}};
+          },
+          async terminate() {},
+        };
+      }
+      export default { PSM, createWorker };`,
+  }));
+  await page.getByLabel('Upload a puzzle image').setInputFiles(await printedFixture(page));
+  await page.getByRole('button',{name:'Read puzzle',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'A quick double-check.'})).toBeVisible();
+  await expect(page.getByText('Amber cells need a closer look.')).toBeVisible();
+  const flagged=page.locator('.import-review-board input.uncertain');
+  await expect(flagged).toHaveCount(2);
+  await expect(flagged.nth(0)).toHaveValue('2');
+  await expect(flagged.nth(1)).toHaveValue('');
+  await expect(flagged.nth(0)).toHaveAccessibleName(/please check this number/);
+  await page.getByRole('button',{name:'Adjust photo'}).click();
+  await expect(page.getByRole('heading',{name:'Just the nine-by-nine.'})).toBeVisible();
+});
